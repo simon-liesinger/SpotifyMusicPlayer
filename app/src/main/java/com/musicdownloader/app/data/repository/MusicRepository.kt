@@ -24,11 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
-import java.util.concurrent.TimeUnit
-import java.util.regex.Pattern
 
 private const val TAG = "MusicRepo"
 
@@ -295,33 +291,7 @@ class MusicRepository {
     /**
      * Extract a video title from a YouTube URL to use as a search query.
      */
-    suspend fun extractYouTubeTitle(url: String): String {
-        return withContext(Dispatchers.IO) {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
-
-            val response = client.newCall(request).execute()
-            val html = response.body?.string() ?: throw Exception("Empty YouTube response")
-
-            val titlePattern = Pattern.compile("<title>(.+?)(?:\\s*-\\s*YouTube)?</title>")
-            val matcher = titlePattern.matcher(html)
-            if (matcher.find()) {
-                matcher.group(1)!!.trim()
-            } else {
-                throw Exception("Could not extract title from YouTube page")
-            }
-        }
-    }
+    suspend fun extractYouTubeTitle(url: String): String = youTubeApi.titleFor(url)
 
     /**
      * Copy songs to another playlist (duplicates the files).

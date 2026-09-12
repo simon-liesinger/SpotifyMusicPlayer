@@ -80,6 +80,9 @@ dependencies {
     // Document file access (for folder import)
     implementation("androidx.documentfile:documentfile:1.1.0")
 
+    // YouTube extraction (NewPipe's engine — tracks YouTube's client/signature changes)
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+
     // Networking
     implementation("com.squareup.okhttp3:okhttp:5.5.0")
     implementation("com.google.code.gson:gson:2.14.0")
