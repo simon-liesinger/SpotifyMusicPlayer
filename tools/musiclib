@@ -1,0 +1,4 @@
+#!/bin/zsh
+# Wrapper: runs musiclib.py in the venv that has MuQ-MuLan installed.
+DATA=${MUSICLIB_DATA:-$HOME/claude/workspace/music-embed}
+exec "$DATA/.venv/bin/python" "${0:A:h}/musiclib.py" "$@"
