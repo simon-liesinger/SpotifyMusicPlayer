@@ -54,6 +54,30 @@ class Library(
         return s
     }
 
+    private val n = songs.size
+
+    /** songSim[a*n+b]: whole song a vs whole song b (mean of 6 clips each). */
+    val songSim = FloatArray(n * n)
+
+    /**
+     * transSim[a*n+b]: end of a vs start of b, rescaled to songSim's mean/spread so the Transition
+     * slider trades them off fairly (raw outro->intro sims run ~0.18 lower and are noisier).
+     */
+    val transSim = FloatArray(n * n)
+
+    init {
+        var sm = 0.0; var ss = 0.0; var tm = 0.0; var ts = 0.0
+        for (a in 0 until n) for (b in 0 until n) {
+            val s = dot(mean(a), mean(b)); val t = dot(outro(a), intro(b))
+            songSim[a * n + b] = s; transSim[a * n + b] = t
+            if (a != b) { sm += s; ss += s * s; tm += t; ts += t * t }
+        }
+        val pairs = (n.toDouble() * (n - 1)).coerceAtLeast(1.0)
+        val muS = sm / pairs; val sdS = kotlin.math.sqrt((ss / pairs - muS * muS).coerceAtLeast(1e-9))
+        val muT = tm / pairs; val sdT = kotlin.math.sqrt((ts / pairs - muT * muT).coerceAtLeast(1e-9))
+        for (i in transSim.indices) transSim[i] = ((transSim[i] - muT) / sdT * sdS + muS).toFloat()
+    }
+
     /** Song most strongly associated with a mood (for the settings list). */
     fun bestFor(mood: Int): Song? = songs.maxByOrNull { it.mood[mood] }
 

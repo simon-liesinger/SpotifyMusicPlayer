@@ -13,7 +13,9 @@ data class Weights(
     val mood: Float = 0.5f,       // how fast the walk heads to a target mood / song
     val favourites: Float = 0.5f, // how much favourites are preferred
     val repeats: Float = 0.5f,    // higher = songs may come back sooner (last 6 are always excluded)
-    val similarity: Float = 0.5f, // higher = each step stays closer to the current song
+    val similarity: Float = 0.5f, // how much "sounds like the current song" counts at all
+    val transition: Float = 0.2f, // 0 = compare whole songs, 1 = compare how this ends with how that starts
+    val randomness: Float = 0.5f, // 0 = always the top score, 0.5 = in proportion to score, 1 = uniform
 )
 
 /**
@@ -46,8 +48,10 @@ class Store(private val file: File) {
         o.optJSONArray("seen")?.let { seen += it.strings() }
         o.optJSONArray("history")?.let { history += it.strings() }
         o.optJSONObject("weights")?.let {
-            weights = Weights(it.optDouble("mood", .5).toFloat(), it.optDouble("favourites", .5).toFloat(),
-                it.optDouble("repeats", .5).toFloat(), it.optDouble("similarity", .5).toFloat())
+            val d = Weights()
+            fun f(k: String, def: Float) = it.optDouble(k, def.toDouble()).toFloat()
+            weights = Weights(f("mood", d.mood), f("favourites", d.favourites), f("repeats", d.repeats),
+                f("similarity", d.similarity), f("transition", d.transition), f("randomness", d.randomness))
         }
     }
 
@@ -64,7 +68,8 @@ class Store(private val file: File) {
         o.put("seen", JSONArray(seen.toList()))
         o.put("history", JSONArray(history.takeLast(100)))
         o.put("weights", JSONObject().put("mood", weights.mood.toDouble()).put("favourites", weights.favourites.toDouble())
-            .put("repeats", weights.repeats.toDouble()).put("similarity", weights.similarity.toDouble()))
+            .put("repeats", weights.repeats.toDouble()).put("similarity", weights.similarity.toDouble())
+            .put("transition", weights.transition.toDouble()).put("randomness", weights.randomness.toDouble()))
         val tmp = File(file.path + ".tmp")
         tmp.writeText(o.toString())
         tmp.renameTo(file)

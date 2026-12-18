@@ -46,7 +46,9 @@ fun SettingsScreen(engine: Engine) {
         item { WeightSlider("Reach emotion", "drift slowly", "get there fast", w.mood) { engine.updateWeights(w.copy(mood = it)) } }
         item { WeightSlider("Favourites", "rarely", "a lot", w.favourites) { engine.updateWeights(w.copy(favourites = it)) } }
         item { WeightSlider("Repeats", "rare", "often", w.repeats) { engine.updateWeights(w.copy(repeats = it)) } }
-        item { WeightSlider("Similarity", "adventurous", "very similar", w.similarity) { engine.updateWeights(w.copy(similarity = it)) } }
+        item { WeightSlider("Similarity", "don't care", "stick close", w.similarity) { engine.updateWeights(w.copy(similarity = it)) } }
+        item { WeightSlider("Transition", "whole song", "how it ends → starts", w.transition) { engine.updateWeights(w.copy(transition = it)) } }
+        item { WeightSlider("Randomness", "always the best", "pure random", w.randomness, middle = "by score") { engine.updateWeights(w.copy(randomness = it)) } }
         item { Text("The last 6 songs are never repeated, whatever the Repeats setting.", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 16.dp)) }
 
@@ -83,14 +85,15 @@ private fun Header(t: String) = Text(t, style = MaterialTheme.typography.titleMe
     modifier = Modifier.padding(vertical = 8.dp))
 
 @Composable
-private fun WeightSlider(title: String, low: String, high: String, value: Float, onChange: (Float) -> Unit) {
+private fun WeightSlider(title: String, low: String, high: String, value: Float, middle: String? = null, onChange: (Float) -> Unit) {
     var v by remember(value) { mutableFloatStateOf(value) }
     Column(Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
         Text(title)
         Slider(v, { v = it }, onValueChangeFinished = { onChange(v) })
         Row(Modifier.fillMaxWidth()) {
             Text(low, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text(high, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            middle?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
+            Text(high, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -10,18 +10,19 @@ import kotlin.random.Random
  * with the default weights consecutive songs average ~0.77 cosine similarity (random pair: 0.50),
  * a mood target is reached in ~6-8 songs and a soft-queued song in 3-6.
  *
- * score(x) = similarity(current, x)          — half whole-song, half outro(current)->intro(x)
+ * score(x) = similarity(current, x)          — whole-song vs outro(current)->intro(x), mixed by Transition
  *          + mood bias  (z-score of x for the target mood)    } at most one of these
  *          + song bias  (similarity of x to the target song)   }
  *          + favourite bonus
  *          - recency penalty (last 6 excluded outright; softer penalty for the last ~80)
- * then sampled with softmax(score / temperature).
+ * then sampled with weight exp(score / BASE_TEMP)^k, k set by the Randomness slider.
  */
 class Picker(private val lib: Library, private val random: Random = Random.Default) {
 
     class Params(
         val moodBeta: Float, val songBeta: Float, val fav: Float,
-        val midPenalty: Float, val memPenalty: Float, val temperature: Float,
+        val midPenalty: Float, val memPenalty: Float,
+        val simWeight: Float, val transition: Float, val sharpness: Float,
     )
 
     fun params(w: Weights) = Params(
@@ -30,12 +31,16 @@ class Picker(private val lib: Library, private val random: Random = Random.Defau
         fav = 0.08f * w.favourites,
         midPenalty = 0.3f * (1 - w.repeats),
         memPenalty = 0.12f * (1 - w.repeats),
-        temperature = 0.05f * (1 - w.similarity) + 0.005f,
+        simWeight = 2f * w.similarity,
+        transition = w.transition,
+        // randomness r -> exponent k = (1-r)/r: r=0 -> inf (argmax), r=.5 -> 1, r=1 -> 0 (uniform)
+        sharpness = if (w.randomness <= 0.001f) Float.POSITIVE_INFINITY else (1 - w.randomness) / w.randomness,
     )
 
     companion object {
         const val HARD_EXCLUDE = 6     // never replay within this many songs (if at all possible)
         const val FORCE_TARGET_AFTER = 6
+        const val BASE_TEMP = 0.0275f  // tuned in Python: randomness 0.5 gives ~0.77 mean step similarity
     }
 
     /** Recency penalty per song index, by canonical song (duplicates count as the same song). */
@@ -72,16 +77,17 @@ class Picker(private val lib: Library, private val random: Random = Random.Defau
         if (cands.isEmpty()) return pool.firstOrNull()
         if (current == null) return cands[random.nextInt(cands.size)]
 
+        val n = lib.songs.size
         val scores = FloatArray(cands.size) { k ->
             val x = cands[k]
-            var s = 0.5f * lib.dot(lib.mean(current), lib.mean(x)) + 0.5f * lib.dot(lib.outro(current), lib.intro(x))
-            if (targetSong != null) s += p.songBeta * (1 + 0.5f * stepsToward) * lib.dot(lib.mean(x), lib.mean(targetSong))
+            var s = p.simWeight * ((1 - p.transition) * lib.songSim[current * n + x] + p.transition * lib.transSim[current * n + x])
+            if (targetSong != null) s += p.songBeta * (1 + 0.5f * stepsToward) * lib.songSim[x * n + targetSong]
             else if (mood != null) s += p.moodBeta * lib.songs[x].mood[mood]
             if (x in favourites) s += p.fav
             if (x != targetSong) s -= pen[x]
             s
         }
-        return cands[sample(scores, p.temperature)]
+        return cands[sample(scores, BASE_TEMP, p.sharpness)]
     }
 
     /**
@@ -102,12 +108,17 @@ class Picker(private val lib: Library, private val random: Random = Random.Defau
             val x = cands[k]
             lib.songs[x].mood[mood] + (if (x in favourites) p.fav * 12 else 0f) - pen[x] * 6
         }
-        return cands[sample(scores, 0.4f)]
+        return cands[sample(scores, 0.4f, p.sharpness)]
     }
 
-    private fun sample(scores: FloatArray, t: Float): Int {
+    /**
+     * Each candidate's weight is exp(score / t) (always positive, "the score"), raised to [k]:
+     * k=inf picks the best, k=1 is proportional to the weight, k=0 ignores scores entirely.
+     */
+    private fun sample(scores: FloatArray, t: Float, k: Float): Int {
         val mx = scores.max()
-        val e = DoubleArray(scores.size) { exp(((scores[it] - mx) / t).toDouble()) }
+        if (k.isInfinite()) return scores.indices.first { scores[it] == mx }
+        val e = DoubleArray(scores.size) { exp((k * (scores[it] - mx) / t).toDouble()) }
         var r = random.nextDouble() * e.sum()
         for (i in e.indices) { r -= e[i]; if (r <= 0) return i }
         return e.size - 1
