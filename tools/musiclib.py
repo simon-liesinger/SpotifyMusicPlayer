@@ -16,7 +16,7 @@ Data lives in $MUSICLIB_DATA (default ~/claude/workspace/music-embed):
   cache.npz         sha1 -> mean/intro/outro vectors (so only new songs get embedded)
   out/library.json, out/vectors.bin   what the app loads
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.parse
 from pathlib import Path
 
 import numpy as np
@@ -86,9 +86,13 @@ JUNK = re.compile(r"\s*[\(\[]?\b(official\s+(music\s+|lyric\s+)?(video|audio|vis
                   r"|\s*[\(\[]?\b(\d{4}\s+)?remaster(ed)?(\s+\d{4})?\b[\)\]]?", re.I)
 
 
+BRACKET_JUNK = re.compile(r"\s*[\(\[][^\(\)\[\]]*\b(official|video|audio|lyrics?|visuali[sz]er|remaster(ed)?|4k|hd|hq|mv)\b[^\(\)\[\]]*[\)\]]", re.I)
+
+
 def display_title(t: str) -> str:
-    """'APT Official Music Video' -> 'APT', 'I Love a Rainy Night 2009 Remaster' -> 'I Love a Rainy Night'."""
-    c = re.sub(r"\s{2,}", " ", JUNK.sub("", t)).strip(" -")
+    """'APT Official Music Video' -> 'APT', 'I Love a Rainy Night 2009 Remaster' -> 'I Love a Rainy Night',
+    'Never Gonna Give You Up (Official Video) (4K Remaster)' -> 'Never Gonna Give You Up'."""
+    c = re.sub(r"\s{2,}", " ", JUNK.sub("", BRACKET_JUNK.sub("", t))).strip(" -")
     return c or t
 
 
@@ -301,26 +305,107 @@ def pull():
 
 # ---------------------------------------------------------------- add
 
-def add(source: str, playlist: str | None):
-    dest = MUSIC / "added"
-    dest.mkdir(parents=True, exist_ok=True)
-    before = set(dest.iterdir())
+def is_playlist_url(url: str) -> bool:
+    """Only explicit playlist pages count. A watch link that merely carries &list= (e.g. opened
+    from inside a mix) is treated as that one video, not the whole list."""
+    return bool(re.search(r"[/.]youtube\.com/playlist\?|/sets/|/album/", url))
+
+
+def clean_artist(a: str) -> str:
+    a = re.sub(r"\s*-\s*Topic$", "", a or "").strip()
+    return re.sub(r"(?i)\s*(VEVO|Official)$", "", a).strip()
+
+
+def yt_metadata(info: dict) -> tuple[str, str]:
+    """Title/artist from yt-dlp's metadata: music tags if YouTube has them, else 'Artist - Song' in the title, else the channel."""
+    if info.get("track") and info.get("artist"):
+        return info["track"], ", ".join(a.strip() for a in info["artist"].split(",") if a.strip())
+    title = info.get("title") or ""
+    parts = re.split(r"\s+[-–—]\s+", title, maxsplit=1)
+    if len(parts) == 2:
+        return parts[1].strip(), parts[0].strip()
+    return title, clean_artist(info.get("artist") or info.get("uploader") or "")
+
+
+def fetch_url(source: str, dest: Path) -> dict[Path, tuple[str, str]]:
+    """Download a URL (or search terms) straight with yt-dlp. Returns {file: (title, artist)}."""
+    url = source if re.match(r"https?://", source) else f"ytsearch1:{source}"
+    r = subprocess.run(["yt-dlp", "-x", "--yes-playlist" if is_playlist_url(url) else "--no-playlist",
+                        "-o", str(dest / "%(uploader)s - %(title)s [%(id)s].%(ext)s"),
+                        "--print", "after_move:%(.{filepath,title,track,artist,uploader})j", url],
+                       stdout=subprocess.PIPE, text=True)
+    out = {}
+    for line in r.stdout.splitlines():
+        try:
+            info = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if info.get("filepath"):
+            out[Path(info["filepath"])] = yt_metadata(info)
+    if r.returncode and not out:
+        sys.exit(f"yt-dlp failed for {source}")
+    return out
+
+
+def _norm(t: str) -> str:
+    t = re.sub(r"\(.*?\)|\[.*?\]", "", t.lower().replace("’", "'"))
+    return re.sub(r"[^a-z0-9\u00c0-\uffff]", "", t)
+
+
+BAD_VERSION = re.compile(r"(?i)karaoke|cover|instrumental|tribute|made popular|in the style of|8d audio|sped up|slowed|nightcore|reverb"
+                         r"|[\(\[]\s*live\b|\blive (from|at|in|on)\b|\s-\s+live\b|en vivo")
+
+
+def find_song(title: str, artist: str) -> tuple[str, str] | None:
+    """Find the official recording of title/artist. Returns (url, where) or None.
+
+    Tries YouTube Music's song search first (official audio, with track/artist tags), then
+    ordinary YouTube search. A hit must name the artist and contain the title, and must not be a
+    karaoke/cover/sped-up version unless the wanted title says so."""
+    want_t = _norm(title)
+    want_a = [_norm(x) for x in re.split(r"\s*(?:&|,|\band\b|feat\.?|ft\.?|x)\s*", re.sub(r"\(.*?\)", "", artist), flags=re.I) if _norm(x)]
+    q = f"{artist} {title}"
+    for where, url, n in [("YT Music", "https://music.youtube.com/search?q=" + urllib.parse.quote_plus(q) + "#songs", 5),
+                          ("YouTube", f"ytsearch5:{q}", 5)]:
+        r = subprocess.run(["yt-dlp", "--skip-download", "--no-warnings", "-I", f"1:{n}", "--print",
+                            "%(.{id,title,track,artist,uploader,duration,webpage_url})j", url],
+                           capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            try:
+                c = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            name = c.get("track") or c.get("title") or ""
+            who = _norm(" ".join(filter(None, [c.get("artist"), c.get("uploader"), c.get("title")])))
+            if not want_t or want_t not in _norm(name) and _norm(name) not in want_t and want_t not in _norm(c.get("title") or ""):
+                continue
+            if want_a and not any(a in who for a in want_a):
+                continue
+            if BAD_VERSION.search(name + " " + (c.get("title") or "")) and not BAD_VERSION.search(title):
+                continue
+            if not 60 <= (c.get("duration") or 0) <= 15 * 60:  # no teasers/snippets or hour-long mixes
+                continue
+            return c.get("webpage_url") or f"https://www.youtube.com/watch?v={c['id']}", where
+    return None
+
+
+def collect(source: str, dest: Path) -> dict[Path, tuple[str, str]]:
+    """Get one source (file/folder, Spotify link, other URL, or search terms) into dest."""
     src = Path(source).expanduser()
     if src.exists():
         targets = [src] if src.is_file() else [p for p in src.rglob("*") if p.suffix.lower() in AUDIO_EXT]
         for p in targets:
             shutil.copy2(p, dest / p.name)
-    elif "open.spotify.com" in source:
+        return {}
+    if "open.spotify.com" in source:
         subprocess.run(["spotdl", "download", source, "--output", str(dest / "{artist} - {title}.{output-ext}")], check=True)
-    else:
-        url = source if re.match(r"https?://", source) else f"ytsearch1:{source}"
-        subprocess.run(["yt-dlp", "-x", "--no-playlist" if "list=" not in url else "--yes-playlist",
-                        "-o", str(dest / "%(artist,uploader)s - %(title)s.%(ext)s"), url], check=True)
-    new = [p for p in dest.iterdir() if p not in before and p.suffix.lower() in AUDIO_EXT]
-    if not new:
-        sys.exit("nothing was added")
+        return {}
+    return fetch_url(source, dest)
+
+
+def register(new: list[Path], tags: dict, playlist: str | None):
     meta = load_json(META, {})
-    known = {sha1(p) for p in MUSIC.rglob("*") if p.is_file() and p.parent != dest}
+    known = {sha1(p) for p in MUSIC.rglob("*") if p.is_file() and p.parent != new[0].parent} if new else set()
     for p in new:
         h = sha1(p)
         if h in known:
@@ -328,11 +413,55 @@ def add(source: str, playlist: str | None):
             p.unlink()
             continue
         m = meta.setdefault(h, {})
-        m["title"], m["artist"] = guess_title_artist(p.stem)
-        if playlist:
-            m.setdefault("playlists", []).append(playlist)
+        m["title"], m["artist"] = tags.get(p) or guess_title_artist(p.stem)
+        if playlist and playlist not in m.setdefault("playlists", []):
+            m["playlists"].append(playlist)
         log(f"  added {m['artist']} - {m['title']}" + (f"  -> {playlist}" if playlist else ""))
     META.write_text(json.dumps(meta, indent=1, ensure_ascii=False))
+
+
+def add(sources: list[str], playlist: str | None, sync: bool = True):
+    dest = MUSIC / "added"
+    dest.mkdir(parents=True, exist_ok=True)
+    before = set(dest.iterdir())
+    tags: dict[Path, tuple[str, str]] = {}
+    for src in sources:
+        tags |= collect(src, dest)
+    new = [p for p in dest.iterdir() if p not in before and p.suffix.lower() in AUDIO_EXT]
+    if not new:
+        sys.exit("nothing was added")
+    register(new, tags, playlist)
+    if sync:
+        build()
+        push()
+
+
+def add_list(listfile: Path, playlist: str | None):
+    """Each line: a URL, or 'Title - Artist'. Lines it can't confidently match are reported, not guessed."""
+    sources, missing = [], []
+    lines = [l.strip() for l in listfile.read_text().splitlines() if l.strip() and not l.startswith("#")]
+    for i, line in enumerate(lines):
+        if re.match(r"https?://", line):
+            sources.append(line)
+            continue
+        title, _, artist = line.rpartition(" - ") if " - " in line else (line, "", "")
+        hit = find_song(title, artist)
+        log(f"  [{i + 1}/{len(lines)}] {line}  ->  " + (f"{hit[1]} {hit[0]}" if hit else "NOT FOUND"))
+        (sources.append(hit[0]) if hit else missing.append(line))
+    if sources:
+        add(sources, playlist)
+    if missing:
+        log(f"\n{len(missing)} not found (add these by URL):\n  " + "\n  ".join(missing))
+
+
+def remove(paths: list[str]):
+    """Delete songs (paths under music/) from the Mac and the phone, then push the new library."""
+    for rel in paths:
+        p = MUSIC / rel
+        if p.exists():
+            p.unlink()
+        runas(f"rm -f {sh_quote('files/music/' + rel)}", check=False)
+        log(f"  removed {rel}")
     build()
     push()
 
@@ -355,9 +484,12 @@ def apk(install: bool):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    a = sub.add_parser("add", help="download/copy a song, embed it, push it to the phone")
-    a.add_argument("source", nargs="+", help="URL (YouTube, SoundCloud, Spotify, ...), search terms, or a local file/folder")
-    a.add_argument("--playlist", "-p", help="also put it in this playlist (created if missing)")
+    a = sub.add_parser("add", help="download/copy songs, embed them, push them to the phone")
+    a.add_argument("source", nargs="*", help="URL (YouTube, SoundCloud, Spotify, ...), search terms, or a local file/folder")
+    a.add_argument("--list", "-l", type=Path, help="text file, one 'Title - Artist' or URL per line")
+    a.add_argument("--playlist", "-p", help="also put them in this playlist (created if missing)")
+    r = sub.add_parser("remove", help="delete songs (paths under music/) from the Mac and the phone")
+    r.add_argument("paths", nargs="+")
     sub.add_parser("build", help="embed new files in music/ and rewrite the library")
     sub.add_parser("push", help="send missing audio + the library to the phone")
     sub.add_parser("pull", help="copy phone-only audio back to the Mac")
@@ -365,7 +497,14 @@ def main():
     k.add_argument("--install", action="store_true")
     args = ap.parse_args()
     if args.cmd == "add":
-        add(" ".join(args.source), args.playlist)
+        if args.list:
+            add_list(args.list, args.playlist)
+        elif args.source:
+            add([" ".join(args.source)], args.playlist)
+        else:
+            ap.error("add needs a source or --list")
+    elif args.cmd == "remove":
+        remove(args.paths)
     elif args.cmd == "build":
         build()
     elif args.cmd == "push":
